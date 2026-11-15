@@ -1,0 +1,7 @@
+# Lab4 build outputs
+/lab4/code/obj/
+/lab4/code/bin/
+
+# Lab4 grading outputs
+/lab4/code/.gdb.in
+/lab4/code/.qemu.out
