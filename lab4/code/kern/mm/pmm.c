@@ -88,6 +88,61 @@ size_t nr_free_pages(void)
 }
 
 //lab2 请补充你在lab2中的代码
+//lab2 function1 2411645
+static void page_init(void){
+    extern char end[];
+    uint64_t mem_base, mem_size, maxpa, mem_end;
+    uintptr_t freemem;
+    size_t i, n;
+
+    // the kernel runs with VA = PA + PHYSICAL_MEMORY_OFFSET
+    va_pa_offset = PHYSICAL_MEMORY_OFFSET;
+
+    // detect the physical memory range from the device tree
+    mem_base = get_memory_base();
+    mem_size = get_memory_size();
+    if (mem_base == 0 || mem_size == 0 ||
+        mem_base + mem_size < mem_base) {  // overflow / wrap-around
+        panic("page_init: invalid memory info from dtb: base 0x%016lx, size 0x%016lx\n",
+              mem_base, mem_size);
+    }
+    cprintf("physical memory map:\n");
+    cprintf("  memory: 0x%016lx, [0x%016lx, 0x%016lx].\n",
+            mem_size, mem_base, mem_base + mem_size - 1);
+
+    // manageable physical page numbers form the range [nbase, npage)
+    maxpa = mem_base + mem_size;
+    if (maxpa > KERNTOP - PHYSICAL_MEMORY_OFFSET) {
+        maxpa = KERNTOP - PHYSICAL_MEMORY_OFFSET;
+    }
+    npage = maxpa >> PGSHIFT;
+
+    // Page descriptors are placed right after the kernel image
+    pages = (struct Page *)ROUNDUP((void *)end, PGSIZE);
+
+    if (npage > nbase) {
+        n = npage - nbase;
+        // keep every described page reserved before the free area is built
+        for (i = 0; i < n; i++) {
+            SetPageReserved(pages + i);
+        }
+
+        // first freeable page starts just past the descriptor array
+        freemem = PADDR((uintptr_t)pages + n * sizeof(struct Page));
+        freemem = ROUNDUP(freemem, PGSIZE);
+
+        // only whole pages below the device-tree reported end
+        mem_end = ROUNDDOWN(mem_base + mem_size, PGSIZE);
+        if (mem_end > maxpa) {
+            mem_end = ROUNDDOWN(maxpa, PGSIZE);
+        }
+
+        if (freemem < mem_end) {
+            init_memmap(pa2page(freemem), (mem_end - freemem) / PGSIZE);
+        }
+    }
+}
+
 
 static void enable_paging(void)
 {
@@ -222,8 +277,45 @@ struct Page *get_page(pde_t *pgdir, uintptr_t la, pte_t **ptep_store)
 
 //LAB4 function1 YOUR CODE
 
+int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
+{
+    pte_t *ptep = get_pte(pgdir, la, 1);
+    if (ptep == NULL)
+    {
+        return -E_NO_MEM;
+    }
 
+    page_ref_inc(page);
+    if (*ptep & PTE_V)
+    {
+        if (pte2page(*ptep) == page)
+        {
+            page_ref_dec(page);
+        }
+        else
+        {
+            page_remove(pgdir, la);
+        }
+    }
+    *ptep = pte_create(page2ppn(page), perm);
+    tlb_invalidate(pgdir, la);
+    return 0;
+}
 
+void page_remove(pde_t *pgdir, uintptr_t la)
+{
+    pte_t *ptep = get_pte(pgdir, la, 0);
+    if (ptep != NULL && (*ptep & PTE_V))
+    {
+        struct Page *page = pte2page(*ptep);
+        if (page_ref_dec(page) == 0)
+        {
+            free_page(page);
+        }
+        *ptep = 0;
+        tlb_invalidate(pgdir, la);
+    }
+}
 
 
 
