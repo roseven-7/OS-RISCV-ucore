@@ -271,6 +271,7 @@ copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf)
     proc->tf = (struct trapframe *)(proc->kstack + KSTACKSIZE) - 1;
     *(proc->tf) = *tf;
     proc->tf->gpr.a0 = 0;
+    proc->tf->gpr.sp = esp ? esp : (uintptr_t)proc->tf;
     proc->context.ra = (uintptr_t)forkret;
     proc->context.sp = (uintptr_t)(proc->tf);
 }
@@ -361,4 +362,38 @@ proc_init(void)
 }
 
 
-//LAB4 function3 YOUR CODE
+//LAB4 function3 2411645
+
+// cpu_idle - the idle thread schedules only when a reschedule is requested.
+void
+cpu_idle(void)
+{
+    while (1)
+    {
+        if (current->need_resched)
+        {
+            schedule();
+        }
+    }
+}
+
+// proc_run - switch current, the address space, and the saved CPU context
+// as one interrupt-protected operation.
+void
+proc_run(struct proc_struct *proc)
+{
+    if (proc != current)
+    {
+        bool intr_flag;
+        local_intr_save(intr_flag);
+        struct proc_struct *prev = current;
+        current = proc;
+        uintptr_t pgdir = proc->pgdir ? proc->pgdir : boot_pgdir_pa;
+        // RV64 Sv39 uses satp[63:60] for MODE; lsatp() is Sv32-only.
+        write_csr(satp, ((uintptr_t)SATP_MODE_SV39 << 60) |
+                       (pgdir >> RISCV_PGSHIFT));
+        flush_tlb();
+        switch_to(&prev->context, &proc->context);
+        local_intr_restore(intr_flag);
+    }
+}
