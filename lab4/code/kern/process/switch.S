@@ -1,4 +1,4 @@
-//LAB4 function3 2411645
+//LAB4 function3 2413086
 
 #include <riscv.h>
 

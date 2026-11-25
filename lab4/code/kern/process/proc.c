@@ -362,7 +362,7 @@ proc_init(void)
 }
 
 
-//LAB4 function3 2411645
+//LAB4 function3 2413086
 
 // cpu_idle - the idle thread schedules only when a reschedule is requested.
 void
