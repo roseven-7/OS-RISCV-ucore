@@ -1,0 +1,7 @@
+# Lab5 build outputs
+/lab5/code/obj/
+/lab5/code/bin/
+
+# Lab5 grading outputs
+/lab5/code/.gdb.in
+/lab5/code/.qemu.out
