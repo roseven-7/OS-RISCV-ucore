@@ -88,6 +88,27 @@ size_t nr_free_pages(void)
 }
 
 //lab2 请补充你在lab2中的代码
+static void page_init(void)
+{
+    extern char end[];
+    uint64_t mem_base = get_memory_base(), mem_size = get_memory_size();
+    if (mem_base == 0 || mem_size == 0 || mem_base + mem_size < mem_base)
+        panic("invalid physical memory map\n");
+    va_pa_offset = PHYSICAL_MEMORY_OFFSET;
+    uint64_t maxpa = mem_base + mem_size;
+    if (maxpa > KERNTOP - PHYSICAL_MEMORY_OFFSET)
+        maxpa = KERNTOP - PHYSICAL_MEMORY_OFFSET;
+    npage = maxpa >> PGSHIFT;
+    pages = (struct Page *)ROUNDUP((void *)end, PGSIZE);
+    if (npage > nbase) {
+        size_t n = npage - nbase;
+        for (size_t i = 0; i < n; i++) SetPageReserved(pages + i);
+        uintptr_t freemem = ROUNDUP(PADDR((uintptr_t)pages + n * sizeof(struct Page)), PGSIZE);
+        uint64_t mem_end = ROUNDDOWN(mem_base + mem_size, PGSIZE);
+        if (mem_end > maxpa) mem_end = ROUNDDOWN(maxpa, PGSIZE);
+        if (freemem < mem_end) init_memmap(pa2page(freemem), (mem_end - freemem) / PGSIZE);
+    }
+}
 
 // boot_map_segment - setup&enable the paging mechanism
 // parameters
