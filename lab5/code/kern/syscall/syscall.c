@@ -5,7 +5,17 @@
 #include <stdio.h>
 #include <pmm.h>
 #include <assert.h>
+#include <error.h>
 
+static int sys_exit(uint64_t arg[]);
+static int sys_fork(uint64_t arg[]);
+static int sys_wait(uint64_t arg[]);
+static int sys_exec(uint64_t arg[]);
+static int sys_yield(uint64_t arg[]);
+static int sys_kill(uint64_t arg[]);
+static int sys_getpid(uint64_t arg[]);
+static int sys_putc(uint64_t arg[]);
+static int sys_pgdir(uint64_t arg[]);
 
 static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_exit]              sys_exit,
@@ -21,4 +31,68 @@ static int (*syscalls[])(uint64_t arg[]) = {
 
 #define NUM_SYSCALLS        ((sizeof(syscalls)) / (sizeof(syscalls[0])))
 
-//lab5 function1 YOUR CODE
+//lab5 function1 2411645
+
+static int
+sys_exit(uint64_t arg[]) {
+    return do_exit((int)arg[0]);
+}
+
+static int
+sys_fork(uint64_t arg[]) {
+    return do_fork(0, 0, current->tf);
+}
+
+static int
+sys_wait(uint64_t arg[]) {
+    return do_wait((int)arg[0], (int *)arg[1]);
+}
+
+static int
+sys_exec(uint64_t arg[]) {
+    return do_execve((const char *)arg[0], (size_t)arg[1],
+                     (unsigned char *)arg[2], (size_t)arg[3]);
+}
+
+static int
+sys_yield(uint64_t arg[]) {
+    return do_yield();
+}
+
+static int
+sys_kill(uint64_t arg[]) {
+    return do_kill((int)arg[0]);
+}
+
+static int
+sys_getpid(uint64_t arg[]) {
+    return current->pid;
+}
+
+static int
+sys_putc(uint64_t arg[]) {
+    cputchar((int)arg[0]);
+    return 0;
+}
+
+static int
+sys_pgdir(uint64_t arg[]) {
+    return 0;
+}
+
+void
+syscall(void) {
+    struct trapframe *tf = current->tf;
+    uint64_t arg[5];
+    int num = (int)tf->gpr.a0;
+    if (num >= 0 && num < NUM_SYSCALLS && syscalls[num] != NULL) {
+        arg[0] = tf->gpr.a1;
+        arg[1] = tf->gpr.a2;
+        arg[2] = tf->gpr.a3;
+        arg[3] = tf->gpr.a4;
+        arg[4] = tf->gpr.a5;
+        tf->gpr.a0 = syscalls[num](arg);
+        return;
+    }
+    tf->gpr.a0 = -E_INVAL;
+}

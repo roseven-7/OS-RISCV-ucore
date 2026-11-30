@@ -123,17 +123,25 @@ void exception_handler(struct trapframe *tf)
 {
     switch (tf->cause)
     {
-    case CAUSE_ILLEGAL_INSTRUCTION:
-    case CAUSE_BREAKPOINT:
-        tf->epc += (*(const uint16_t *)tf->epc & 3) == 3 ? 4 : 2;
+    case CAUSE_USER_ECALL:
+        // advance epc past the ecall instruction before dispatching,
+        // so that sret will not re-execute the same ecall
+        tf->epc += 4;
+        syscall();
         break;
     default:
         print_trapframe(tf);
+        if (trap_in_kernel(tf))
+        {
+            panic("kernel trap: cause 0x%08x, epc 0x%08x\n", tf->cause, tf->epc);
+        }
+        // fatal exception from user space: kill the process, never return to it
+        do_exit(-E_KILLED);
         break;
     }
 }
 
-//lab5 function1 YOUR CODE update exception_handler
+//lab5 function1 2411645 update exception_handler
 
 
 static inline void trap_dispatch(struct trapframe *tf)
