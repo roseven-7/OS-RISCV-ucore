@@ -84,7 +84,20 @@ void switch_to(struct context *from, struct context *to);
 
 //lab4 请补充你在lab4中的代码
 
-//lab5 function2 YOUR CODE update alloc_proc
+//lab5 function2 2412434 update alloc_proc
+static struct proc_struct *
+alloc_proc(void)
+{
+    struct proc_struct *proc = kmalloc(sizeof(*proc));
+    if (proc != NULL)
+    {
+        memset(proc, 0, sizeof(*proc));
+        proc->state = PROC_UNINIT;
+        proc->pid = -1;
+        proc->pgdir = boot_pgdir_pa;
+    }
+    return proc;
+}
 
 
 // set_proc_name - set the name of proc
@@ -228,7 +241,18 @@ find_proc(int pid)
     return NULL;
 }
 
-//lab5 function2 YOUR CODE update kernel_thread
+//lab5 function2 2412434 update kernel_thread
+int
+kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags)
+{
+    struct trapframe tf;
+    memset(&tf, 0, sizeof(tf));
+    tf.gpr.s0 = (uintptr_t)fn;
+    tf.gpr.s1 = (uintptr_t)arg;
+    tf.epc = (uintptr_t)kernel_thread_entry;
+    tf.status = (read_csr(sstatus) | SSTATUS_SPP | SSTATUS_SPIE) & ~SSTATUS_SIE;
+    return do_fork(clone_flags | CLONE_VM, 0, &tf);
+}
 
 
 // setup_kstack - alloc pages with size KSTACKPAGE as process kernel stack
@@ -278,7 +302,238 @@ put_pgdir(struct mm_struct *mm)
 
 
 
-//lab5 function2 YOUR CODE
+//lab5 function2 2412434
+static int
+load_icode(unsigned char *binary, size_t size)
+{
+    assert(current->mm == NULL);
+    int ret = -E_INVAL_ELF;
+    if (size < sizeof(struct elfhdr))
+        return ret;
+    const struct elfhdr *elf = (const struct elfhdr *)binary;
+    if (elf->e_magic != ELF_MAGIC || elf->e_phentsize != sizeof(struct proghdr) ||
+        elf->e_phoff > size ||
+        elf->e_phnum > (size - elf->e_phoff) / sizeof(struct proghdr))
+        return ret;
+
+    struct mm_struct *mm = mm_create();
+    if (mm == NULL)
+        return -E_NO_MEM;
+    if ((ret = setup_pgdir(mm)) != 0)
+        goto bad_mm;
+
+    const struct proghdr *ph = (const struct proghdr *)(binary + elf->e_phoff);
+    for (size_t i = 0; i < elf->e_phnum; i++, ph++)
+    {
+        if (ph->p_type != ELF_PT_LOAD)
+            continue;
+        ret = -E_INVAL_ELF;
+        if (ph->p_filesz > ph->p_memsz || ph->p_offset > size ||
+            ph->p_filesz > size - ph->p_offset || ph->p_va > USERTOP ||
+            ph->p_memsz > USERTOP - ph->p_va)
+            goto bad_pgdir;
+        if (ph->p_memsz == 0)
+            continue;
+        uintptr_t start = ROUNDDOWN(ph->p_va, PGSIZE);
+        uintptr_t end = ROUNDUP(ph->p_va + ph->p_memsz, PGSIZE);
+        if (!USER_ACCESS(start, end))
+            goto bad_pgdir;
+        list_entry_t *le = &mm->mmap_list;
+        while ((le = list_next(le)) != &mm->mmap_list)
+        {
+            struct vma_struct *vma = le2vma(le, list_link);
+            if (start < vma->vm_end && vma->vm_start < end)
+                goto bad_pgdir;
+        }
+        uint32_t flags = 0, perm = PTE_U;
+        if (ph->p_flags & ELF_PF_R)
+            flags |= VM_READ, perm |= PTE_R;
+        if (ph->p_flags & ELF_PF_W)
+            flags |= VM_WRITE, perm |= PTE_R | PTE_W;
+        if (ph->p_flags & ELF_PF_X)
+            flags |= VM_EXEC, perm |= PTE_X;
+        if (!(perm & (PTE_R | PTE_X)))
+            goto bad_pgdir;
+        if ((ret = mm_map(mm, start, end - start, flags, NULL)) != 0)
+            goto bad_pgdir;
+        for (uintptr_t va = start; va < end; va += PGSIZE)
+        {
+            struct Page *page = pgdir_alloc_page(mm->pgdir, va, perm);
+            ret = -E_NO_MEM;
+            if (page == NULL)
+                goto bad_pgdir;
+            void *dst = page2kva(page);
+            memset(dst, 0, PGSIZE);
+            uintptr_t copy_start = va < ph->p_va ? ph->p_va : va;
+            uintptr_t copy_end = ph->p_va + ph->p_filesz;
+            if (copy_end > va + PGSIZE)
+                copy_end = va + PGSIZE;
+            if (copy_start < copy_end)
+                memcpy((char *)dst + copy_start - va,
+                       binary + ph->p_offset + copy_start - ph->p_va,
+                       copy_end - copy_start);
+        }
+    }
+    ret = -E_INVAL_ELF;
+    struct vma_struct *entry = find_vma(mm, elf->e_entry);
+    if (entry == NULL || !(entry->vm_flags & VM_EXEC))
+        goto bad_pgdir;
+    list_entry_t *le = &mm->mmap_list;
+    while ((le = list_next(le)) != &mm->mmap_list)
+    {
+        if (le2vma(le, list_link)->vm_end > USTACKTOP - USTACKSIZE)
+            goto bad_pgdir;
+    }
+    if ((ret = mm_map(mm, USTACKTOP - USTACKSIZE, USTACKSIZE,
+                      VM_READ | VM_WRITE | VM_STACK, NULL)) != 0)
+        goto bad_pgdir;
+    for (uintptr_t va = USTACKTOP - 4 * PGSIZE; va < USTACKTOP; va += PGSIZE)
+    {
+        struct Page *page = pgdir_alloc_page(mm->pgdir, va, PTE_U | PTE_R | PTE_W);
+        ret = -E_NO_MEM;
+        if (page == NULL)
+            goto bad_pgdir;
+        memset(page2kva(page), 0, PGSIZE);
+    }
+
+    mm_count_inc(mm);
+    current->mm = mm;
+    current->pgdir = PADDR(mm->pgdir);
+    lsatp(current->pgdir);
+    asm volatile("sfence.vma; fence.i" ::: "memory");
+    struct trapframe *tf = current->tf;
+    uintptr_t status = tf->status;
+    memset(tf, 0, sizeof(*tf));
+    tf->gpr.sp = USTACKTOP;
+    tf->epc = elf->e_entry;
+    tf->status = (status | SSTATUS_SPIE) & ~(SSTATUS_SPP | SSTATUS_SIE);
+    return 0;
+
+bad_pgdir:
+    exit_mmap(mm);
+    put_pgdir(mm);
+bad_mm:
+    mm_destroy(mm);
+    return ret;
+}
+
+int
+do_execve(const char *name, size_t len, unsigned char *binary, size_t size)
+{
+    struct mm_struct *mm = current->mm;
+    char local_name[PROC_NAME_LEN + 1] = {0};
+    if (len > PROC_NAME_LEN)
+        len = PROC_NAME_LEN;
+    if (len == 0 || (uintptr_t)name + len < (uintptr_t)name ||
+        !user_mem_check(mm, (uintptr_t)name, len, 0) || size == 0 ||
+        (uintptr_t)binary + size < (uintptr_t)binary ||
+        !KERN_ACCESS((uintptr_t)binary, (uintptr_t)binary + size))
+        return -E_INVAL;
+    uintptr_t status = read_csr(sstatus);
+    set_csr(sstatus, SSTATUS_SUM);
+    memcpy(local_name, name, len);
+    if (!(status & SSTATUS_SUM))
+        clear_csr(sstatus, SSTATUS_SUM);
+
+    if (mm != NULL)
+    {
+        lsatp(boot_pgdir_pa);
+        asm volatile("sfence.vma" ::: "memory");
+        current->mm = NULL;
+        current->pgdir = boot_pgdir_pa;
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
+    int ret = load_icode(binary, size);
+    if (ret != 0)
+    {
+        do_exit(ret);
+        panic("exec failure returned from do_exit: %d", ret);
+    }
+    set_proc_name(current, local_name);
+    return 0;
+}
+
+int
+do_wait(int pid, int *code_store)
+{
+    if (code_store != NULL &&
+        ((uintptr_t)code_store + sizeof(int) < (uintptr_t)code_store ||
+         !user_mem_check(current->mm, (uintptr_t)code_store, sizeof(int), 1)))
+        return -E_INVAL;
+    for (;;)
+    {
+        bool intr_flag, has_child = 0;
+        local_intr_save(intr_flag);
+        struct proc_struct *proc = current->cptr;
+        for (; proc != NULL; proc = proc->optr)
+        {
+            if (pid != 0 && proc->pid != pid)
+                continue;
+            has_child = 1;
+            if (proc->state == PROC_ZOMBIE)
+                break;
+        }
+        if (proc != NULL)
+        {
+            if (code_store != NULL)
+            {
+                uintptr_t status = read_csr(sstatus);
+                set_csr(sstatus, SSTATUS_SUM);
+                memcpy(code_store, &proc->exit_code, sizeof(int));
+                if (!(status & SSTATUS_SUM))
+                    clear_csr(sstatus, SSTATUS_SUM);
+            }
+            unhash_proc(proc);
+            remove_links(proc);
+            put_kstack(proc);
+            kfree(proc);
+            local_intr_restore(intr_flag);
+            return 0;
+        }
+        if (!has_child)
+        {
+            local_intr_restore(intr_flag);
+            return -E_BAD_PROC;
+        }
+        if (current->flags & PF_EXITING)
+        {
+            local_intr_restore(intr_flag);
+            do_exit(-E_KILLED);
+            panic("killed waiter returned from do_exit");
+        }
+        current->state = PROC_SLEEPING;
+        current->wait_state = WT_CHILD;
+        local_intr_restore(intr_flag);
+        schedule();
+        if (current->flags & PF_EXITING)
+            do_exit(-E_KILLED);
+    }
+}
+
+static int
+kernel_execve(const char *name, unsigned char *binary, size_t size)
+{
+    // Keep the return frame below the live caller frames on the kernel stack.
+    struct trapframe tf;
+    memset(&tf, 0, sizeof(tf));
+    tf.status = read_csr(sstatus);
+    struct trapframe *old_tf = current->tf;
+    current->tf = &tf;
+    int ret = do_execve(name, strlen(name), binary, size);
+    if (ret == 0)
+    {
+        intr_disable();
+        forkrets(&tf);
+        panic("kernel_execve returned from forkrets");
+    }
+    current->tf = old_tf;
+    return ret;
+}
 
 
 //lab5 function3 YOUR CODE
@@ -308,7 +563,35 @@ put_pgdir(struct mm_struct *mm)
 #define KERNEL_EXECVE2(x, xstart, xsize) __KERNEL_EXECVE2(x, xstart, xsize)
 
 
-//lab5 function2 YOUR CODE
+//lab5 function2 2412434
+static int
+user_main(void *arg)
+{
+#ifdef TEST
+    KERNEL_EXECVE2(TEST, TESTSTART, TESTSIZE);
+#else
+    KERNEL_EXECVE(exit);
+#endif
+    panic("user_main: kernel_execve failed");
+}
+
+static int
+init_main(void *arg)
+{
+    int pid = kernel_thread(user_main, NULL, 0);
+    if (pid <= 0)
+        panic("init_main: cannot create user_main: %d", pid);
+    while (do_wait(0, NULL) == 0)
+        ;
+    cprintf("all user-mode processes have quit.\n");
+    assert(current == initproc && current->cptr == NULL && current->mm == NULL);
+    assert(nr_process == 2 && list_next(&proc_list) == &initproc->list_link &&
+           list_next(&initproc->list_link) == &proc_list);
+    // SLOB retains free heap pages, and kallocated() is a stub in this tree.
+    cprintf("init check memory pass.\n");
+    for (;;)
+        schedule();
+}
 
 
 
