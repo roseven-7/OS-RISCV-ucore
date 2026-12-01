@@ -106,6 +106,8 @@ void interrupt_handler(struct trapframe *tf)
     case IRQ_S_TIMER:
         clock_set_next_event();
         ticks++;
+        if (current != NULL && !trap_in_kernel(tf))
+            current->need_resched = 1;
         if (ticks % TICK_NUM == 0)
         {
             print_ticks();

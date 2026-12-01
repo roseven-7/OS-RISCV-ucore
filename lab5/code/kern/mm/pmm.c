@@ -339,11 +339,76 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE 
+//lab5 function3 2413086
 
 
 //lab4 请补充你在lab4中的代码
 
+
+int
+page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
+{
+    pte_t *ptep = get_pte(pgdir, la, 1);
+    if (ptep == NULL)
+        return -E_NO_MEM;
+
+    page_ref_inc(page);
+    if (*ptep & PTE_V)
+    {
+        if (pte2page(*ptep) == page)
+            page_ref_dec(page);
+        else
+            page_remove(pgdir, la);
+    }
+    *ptep = pte_create(page2ppn(page), perm);
+    tlb_invalidate(pgdir, la);
+    return 0;
+}
+
+void
+page_remove(pde_t *pgdir, uintptr_t la)
+{
+    pte_t *ptep = get_pte(pgdir, la, 0);
+    if (ptep != NULL)
+        page_remove_pte(pgdir, la, ptep);
+}
+
+int
+copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    if (to == NULL || from == NULL || start > end ||
+        (start & (PGSIZE - 1)) != 0 || (end & (PGSIZE - 1)) != 0)
+        return -E_INVAL;
+
+    for (uintptr_t addr = start; addr < end; addr += PGSIZE)
+    {
+        pte_t *src_ptep = get_pte(from, addr, 0);
+        if (src_ptep == NULL || !(*src_ptep & PTE_V))
+            continue;
+
+        struct Page *src_page = pte2page(*src_ptep);
+        uint32_t perm = (uint32_t)(*src_ptep & 0x3FF);
+        if (share)
+        {
+            int ret = page_insert(to, src_page, addr, perm);
+            if (ret != 0)
+                return ret;
+            continue;
+        }
+
+        struct Page *dst_page = alloc_page();
+        if (dst_page == NULL)
+            return -E_NO_MEM;
+        memcpy(page2kva(dst_page), page2kva(src_page), PGSIZE);
+        int ret = page_insert(to, dst_page, addr, perm);
+        if (ret != 0)
+        {
+            free_page(dst_page);
+            return ret;
+        }
+    }
+    return 0;
+}
 
 // invalidate a TLB entry, but only if the page tables being
 // edited are the ones currently in use by the processor.

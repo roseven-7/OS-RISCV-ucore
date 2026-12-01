@@ -298,10 +298,53 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
-//lab5 function3 YOUR CODE update copy_mm
+//lab5 function3 2413086 update copy_mm
+static int
+copy_mm(uint32_t clone_flags, struct proc_struct *proc)
+{
+    struct mm_struct *mm = current->mm;
+    if (mm == NULL)
+    {
+        proc->mm = NULL;
+        proc->pgdir = boot_pgdir_pa;
+        return 0;
+    }
 
+    if (clone_flags & CLONE_VM)
+    {
+        lock_mm(mm);
+        mm_count_inc(mm);
+        proc->mm = mm;
+        proc->pgdir = PADDR(mm->pgdir);
+        unlock_mm(mm);
+        return 0;
+    }
 
+    struct mm_struct *new_mm = mm_create();
+    if (new_mm == NULL)
+        return -E_NO_MEM;
 
+    int ret = setup_pgdir(new_mm);
+    if (ret != 0)
+    {
+        mm_destroy(new_mm);
+        return ret;
+    }
+
+    ret = dup_mmap(new_mm, mm);
+    if (ret != 0)
+    {
+        exit_mmap(new_mm);
+        put_pgdir(new_mm);
+        mm_destroy(new_mm);
+        return ret;
+    }
+
+    mm_count_inc(new_mm);
+    proc->mm = new_mm;
+    proc->pgdir = PADDR(new_mm->pgdir);
+    return 0;
+}
 //lab5 function2 2412434
 static int
 load_icode(unsigned char *binary, size_t size)
@@ -536,11 +579,164 @@ kernel_execve(const char *name, unsigned char *binary, size_t size)
 }
 
 
-//lab5 function3 YOUR CODE
+//lab5 function3 2413086
+static void
+copy_thread(struct proc_struct *proc, uintptr_t stack, struct trapframe *tf)
+{
+    proc->tf = (struct trapframe *)(proc->kstack + KSTACKSIZE) - 1;
+    *(proc->tf) = *tf;
+    proc->tf->gpr.a0 = 0;
+    if (stack != 0)
+        proc->tf->gpr.sp = stack;
+    else if (tf->status & SSTATUS_SPP)
+        proc->tf->gpr.sp = (uintptr_t)proc->tf;
+    proc->context.ra = (uintptr_t)forkret;
+    proc->context.sp = (uintptr_t)proc->tf;
+}
 
+int
+do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
+{
+    if (tf == NULL)
+        return -E_INVAL;
 
-//lab5 function4 YOUR CODE
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    bool full = nr_process >= MAX_PROCESS;
+    local_intr_restore(intr_flag);
+    if (full)
+        return -E_NO_FREE_PROC;
 
+    int ret = -E_NO_MEM;
+    struct proc_struct *proc = alloc_proc();
+    if (proc == NULL)
+        return ret;
+    proc->parent = current;
+
+    if (setup_kstack(proc) != 0)
+        goto bad_fork_cleanup_proc;
+    if ((ret = copy_mm(clone_flags, proc)) != 0)
+        goto bad_fork_cleanup_kstack;
+
+    copy_thread(proc, stack, tf);
+
+    local_intr_save(intr_flag);
+    if (nr_process >= MAX_PROCESS)
+    {
+        local_intr_restore(intr_flag);
+        ret = -E_NO_FREE_PROC;
+        goto bad_fork_cleanup_mm;
+    }
+    proc->pid = get_pid();
+    hash_proc(proc);
+    set_links(proc);
+    proc->state = PROC_RUNNABLE;
+    ret = proc->pid;
+    local_intr_restore(intr_flag);
+    return ret;
+
+bad_fork_cleanup_mm:
+    if (proc->mm != NULL && mm_count_dec(proc->mm) == 0)
+    {
+        exit_mmap(proc->mm);
+        put_pgdir(proc->mm);
+        mm_destroy(proc->mm);
+    }
+bad_fork_cleanup_kstack:
+    put_kstack(proc);
+bad_fork_cleanup_proc:
+    kfree(proc);
+    return ret;
+}
+
+//lab5 function4 2413086
+int
+do_exit(int error_code)
+{
+    if (current == idleproc || current == initproc)
+        panic("cannot exit idleproc or initproc");
+
+    current->flags |= PF_EXITING;
+    struct mm_struct *mm = current->mm;
+    if (mm != NULL)
+    {
+        current->mm = NULL;
+        current->pgdir = boot_pgdir_pa;
+        lsatp(boot_pgdir_pa);
+        asm volatile("sfence.vma" ::: "memory");
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
+
+    bool intr_flag;
+    local_intr_save(intr_flag);
+
+    struct proc_struct *child = current->cptr;
+    current->cptr = NULL;
+    while (child != NULL)
+    {
+        struct proc_struct *next = child->optr;
+        child->parent = initproc;
+        child->yptr = NULL;
+        child->optr = initproc->cptr;
+        if (initproc->cptr != NULL)
+            initproc->cptr->yptr = child;
+        initproc->cptr = child;
+        child = next;
+    }
+
+    current->state = PROC_ZOMBIE;
+    current->exit_code = error_code;
+    if (current->parent != NULL &&
+        (current->parent->wait_state & WT_CHILD))
+        wakeup_proc(current->parent);
+    if (initproc->wait_state & WT_CHILD)
+        wakeup_proc(initproc);
+
+    local_intr_restore(intr_flag);
+    schedule();
+    panic("zombie process was scheduled");
+}
+
+int
+do_yield(void)
+{
+    current->need_resched = 1;
+    return 0;
+}
+
+int
+do_kill(int pid)
+{
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    struct proc_struct *proc = find_proc(pid);
+    if (proc == NULL || proc == idleproc || proc == initproc)
+    {
+        local_intr_restore(intr_flag);
+        return -E_INVAL;
+    }
+    if (proc->state == PROC_ZOMBIE)
+    {
+        local_intr_restore(intr_flag);
+        return -E_BAD_PROC;
+    }
+    if (proc->flags & PF_EXITING)
+    {
+        local_intr_restore(intr_flag);
+        return -E_KILLED;
+    }
+
+    proc->flags |= PF_EXITING;
+    if (proc->wait_state & WT_INTERRUPTED)
+        wakeup_proc(proc);
+    local_intr_restore(intr_flag);
+    return 0;
+}
 
 #define __KERNEL_EXECVE(name, binary, size) ({           \
     cprintf("kernel_execve: pid = %d, name = \"%s\".\n", \
@@ -593,5 +789,57 @@ init_main(void *arg)
         schedule();
 }
 
+void
+proc_init(void)
+{
+    list_init(&proc_list);
+    for (int i = 0; i < HASH_LIST_SIZE; i++)
+        list_init(&hash_list[i]);
+
+    idleproc = alloc_proc();
+    if (idleproc == NULL)
+        panic("cannot allocate idleproc");
+
+    idleproc->pid = 0;
+    idleproc->state = PROC_RUNNABLE;
+    idleproc->kstack = (uintptr_t)bootstack;
+    idleproc->need_resched = 1;
+    set_proc_name(idleproc, "idle");
+    nr_process = 1;
+    current = idleproc;
+
+    int pid = kernel_thread(init_main, NULL, 0);
+    if (pid <= 0)
+        panic("cannot create initproc: %d", pid);
+    initproc = find_proc(pid);
+    assert(initproc != NULL && initproc->pid == 1);
+    set_proc_name(initproc, "init");
+}
+
+void
+cpu_idle(void)
+{
+    for (;;)
+    {
+        if (current->need_resched)
+            schedule();
+    }
+}
+
+void
+proc_run(struct proc_struct *proc)
+{
+    if (proc != current)
+    {
+        bool intr_flag;
+        local_intr_save(intr_flag);
+        struct proc_struct *prev = current;
+        current = proc;
+        lsatp(proc->pgdir != 0 ? proc->pgdir : boot_pgdir_pa);
+        asm volatile("sfence.vma" ::: "memory");
+        switch_to(&prev->context, &proc->context);
+        local_intr_restore(intr_flag);
+    }
+}
 
 

@@ -72,6 +72,17 @@ _save_context:
     LOAD s2, 33*REGBYTES(sp)
     LOAD s3, 34*REGBYTES(sp)
     LOAD s4, 35*REGBYTES(sp)
+
+    LOCAL _save_kernel_sp
+    LOCAL _restore_context
+    andi s0, s1, SSTATUS_SPP
+    bnez s0, _restore_context
+
+_save_kernel_sp:
+    addi s0, sp, 36 * REGBYTES
+    csrw sscratch, s0
+
+_restore_context:
     csrw sstatus, s1
     csrw sepc, s2
     csrw 0x143, s3
