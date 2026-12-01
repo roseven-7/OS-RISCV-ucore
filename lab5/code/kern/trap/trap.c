@@ -131,7 +131,13 @@ void exception_handler(struct trapframe *tf)
         tf->epc += 4;
         syscall();
         break;
+    case CAUSE_STORE_PAGE_FAULT:
+        if (current != NULL && cow_fault(current->mm, tf->tval) == 0)
+            break;
+        // A non-COW store fault follows the existing fatal-fault path.
+        goto fatal_fault;
     default:
+fatal_fault:
         print_trapframe(tf);
         if (trap_in_kernel(tf))
         {

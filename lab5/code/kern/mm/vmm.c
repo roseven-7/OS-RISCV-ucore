@@ -7,6 +7,7 @@
 #include <pmm.h>
 #include <riscv.h>
 #include <kmalloc.h>
+#include <error.h>
 
 /*
   vmm design include two parts: mm_struct (mm) & vma_struct (vma)
@@ -225,11 +226,67 @@ dup_mmap(struct mm_struct *to, struct mm_struct *from)
             break;
 
         ret = copy_range(to->pgdir, from->pgdir,
-                         vma->vm_start, vma->vm_end, 0);
+                         vma->vm_start, vma->vm_end, 1);
         if (ret != 0)
             break;
+        // The child is not runnable yet; protect both mappings after sharing succeeds.
+        for (uintptr_t addr = vma->vm_start; addr < vma->vm_end; addr += PGSIZE)
+        {
+            pte_t *parent_pte = get_pte(from->pgdir, addr, 0);
+            if (parent_pte == NULL || !(*parent_pte & PTE_V) ||
+                !(*parent_pte & (PTE_W | PTE_COW)))
+                continue;
+            pte_t *child_pte = get_pte(to->pgdir, addr, 0);
+            assert(child_pte != NULL && (*child_pte & PTE_V));
+            *child_pte = (*child_pte & ~((pte_t)PTE_W)) | PTE_COW;
+            *parent_pte = (*parent_pte & ~((pte_t)PTE_W)) | PTE_COW;
+            tlb_invalidate(from->pgdir, addr);
+        }
     }
     unlock_mm(from);
+    return ret;
+}
+
+int
+cow_fault(struct mm_struct *mm, uintptr_t addr)
+{
+    if (mm == NULL || addr < USERBASE || addr >= USERTOP)
+        return -E_INVAL;
+
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    struct vma_struct *vma = find_vma(mm, addr);
+    pte_t *ptep = get_pte(mm->pgdir, addr, 0);
+    if (vma == NULL || !(vma->vm_flags & VM_WRITE) ||
+        ptep == NULL || !(*ptep & PTE_V) || !(*ptep & PTE_U) ||
+        !(*ptep & PTE_COW) || (*ptep & PTE_W))
+    {
+        local_intr_restore(intr_flag);
+        return -E_INVAL;
+    }
+
+    uintptr_t va = ROUNDDOWN(addr, PGSIZE);
+    struct Page *old_page = pte2page(*ptep);
+    if (page_ref(old_page) == 1)
+    {
+        *ptep = (*ptep | PTE_W) & ~((pte_t)PTE_COW);
+        tlb_invalidate(mm->pgdir, va);
+        local_intr_restore(intr_flag);
+        return 0;
+    }
+
+    struct Page *new_page = alloc_page();
+    if (new_page == NULL)
+    {
+        local_intr_restore(intr_flag);
+        return -E_NO_MEM;
+    }
+    memcpy(page2kva(new_page), page2kva(old_page), PGSIZE);
+    uint32_t perm = (uint32_t)((*ptep | PTE_W) & ~((pte_t)PTE_COW) & 0x3FF);
+    int ret = page_insert(mm->pgdir, new_page, va, perm);
+    if (ret != 0)
+        free_page(new_page);
+    local_intr_restore(intr_flag);
     return ret;
 }
 
