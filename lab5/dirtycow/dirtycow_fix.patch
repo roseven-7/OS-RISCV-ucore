@@ -1,0 +1,37 @@
+diff --git b/lab5/code/kern/mm/vmm.c a/lab5/code/kern/mm/vmm.c
+index 0d22abe..6b1d1bf 100644
+--- b/lab5/code/kern/mm/vmm.c
++++ a/lab5/code/kern/mm/vmm.c
+@@ -266,11 +266,28 @@ cow_fault(struct mm_struct *mm, uintptr_t addr)
+     }
+ 
+     uintptr_t va = ROUNDDOWN(addr, PGSIZE);
+-    // vulnerable: grant write access in place, without copying the page
+-    *ptep = (*ptep | PTE_W) & ~((pte_t)PTE_COW);
+-    tlb_invalidate(mm->pgdir, va);
++    struct Page *old_page = pte2page(*ptep);
++    if (page_ref(old_page) == 1)
++    {
++        *ptep = (*ptep | PTE_W) & ~((pte_t)PTE_COW);
++        tlb_invalidate(mm->pgdir, va);
++        local_intr_restore(intr_flag);
++        return 0;
++    }
++
++    struct Page *new_page = alloc_page();
++    if (new_page == NULL)
++    {
++        local_intr_restore(intr_flag);
++        return -E_NO_MEM;
++    }
++    memcpy(page2kva(new_page), page2kva(old_page), PGSIZE);
++    uint32_t perm = (uint32_t)((*ptep | PTE_W) & ~((pte_t)PTE_COW) & 0x3FF);
++    int ret = page_insert(mm->pgdir, new_page, va, perm);
++    if (ret != 0)
++        free_page(new_page);
+     local_intr_restore(intr_flag);
+-    return 0;
++    return ret;
+ }
+ 
+ void exit_mmap(struct mm_struct *mm)
