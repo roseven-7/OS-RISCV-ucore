@@ -1,0 +1,7 @@
+# Lab6 build outputs
+/lab6/code/obj/
+/lab6/code/bin/
+
+# Lab6 grading outputs
+/lab6/code/.gdb.in
+/lab6/code/.qemu.out
