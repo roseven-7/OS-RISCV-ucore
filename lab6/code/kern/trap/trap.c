@@ -95,7 +95,23 @@ void print_regs(struct pushregs *gpr)
 
 extern struct mm_struct *check_mm_struct;
 
-//lab6 function1-2 YOUR CODE update interrupt_handler
+//lab6 function1-2 2412434 update interrupt_handler
+void interrupt_handler(struct trapframe *tf)
+{
+    uintptr_t cause = tf->cause & ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
+    switch (cause)
+    {
+    case IRQ_S_TIMER:
+        clock_set_next_event();
+        ticks++;
+        if (current != NULL)
+            sched_class_proc_tick(current);
+        break;
+    default:
+        print_trapframe(tf);
+        break;
+    }
+}
 
 void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop);
 

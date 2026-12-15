@@ -82,7 +82,7 @@ void kernel_thread_entry(void);
 void forkrets(struct trapframe *tf);
 void switch_to(struct context *from, struct context *to);
 
-//lab6 function1-1 YOUR CODE update alloc_proc 
+//lab6 function1-1 2412434 update alloc_proc
 
 //lab5 补充 alloc_proc 基础实现 已补充
 static struct proc_struct *
@@ -95,6 +95,9 @@ alloc_proc(void)
         proc->state = PROC_UNINIT;
         proc->pid = -1;
         proc->pgdir = boot_pgdir_pa;
+        list_init(&proc->run_link);
+        skew_heap_init(&proc->lab6_run_pool);
+        proc->lab6_priority = 1;
     }
     return proc;
 }
